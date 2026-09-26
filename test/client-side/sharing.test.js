@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const puppeteer = require('puppeteer-core');
-const {findChrome} = require('../pyret-round-trip/browser');
+const {findChrome} = require('./browser');
 const source = file => fs.readFileSync(path.resolve(__dirname, '../../src/web/js', file), 'utf8');
 
 describe('static sharing URLs', function() {

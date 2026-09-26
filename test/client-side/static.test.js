@@ -3,7 +3,7 @@ const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
 const {createStaticServer} = require('../../src/scripts/serve-static');
-const {openIde, pageRuntime} = require('../pyret-round-trip/browser');
+const {openIde} = require('./browser');
 const {publicConfig} = require('../../src/scripts/build-static');
 
 describe('static client-only IDE', function() {
@@ -19,6 +19,22 @@ describe('static client-only IDE', function() {
     origin = 'http://127.0.0.1:' + server.address().port + basePath;
     console.log('    Static test origin: ' + origin);
     ide = await openIde(origin, 1, {configurePage: async page => {
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.origin === 'https://imports.test') {
+          const name = path.basename(url.pathname);
+          const fixture = path.resolve(__dirname, '../..',
+            'test-util/pyret-programs/url-imports/lib', name);
+          if (['mini-context.arr', 'nested-context.arr', 'provided.arr'].includes(name)) {
+            return request.respond({status: 200, contentType: 'text/plain',
+              headers: {'access-control-allow-origin': '*'},
+              body: fs.readFileSync(fixture, 'utf8').replaceAll('{{FIXTURE_ORIGIN}}', url.origin)});
+          }
+          return request.respond({status: 404});
+        }
+        return request.continue();
+      });
       // The offline tests must remain deterministic when testing an artifact
       // built with real deployment credentials (for example in Pages CI).
       // Ignore the HTML's initial client ID; the Google simulation sets it later.
@@ -33,43 +49,20 @@ describe('static client-only IDE', function() {
     }});
     ide.page.on('pageerror', error => errors.push(String(error)));
     ide.page.on('dialog', dialog => dialog.accept());
-    await ide.page.evaluate(pageRuntime);
   });
   after(async function() {
     if (ide) { await ide.browser.close(); }
     if (server) { await new Promise(resolve => server.close(resolve)); }
   });
-  it('runs the real compiler and Spytial without application endpoints', async function() {
+  it('runs ordinary Pyret without bundled visualization or application endpoints', async function() {
     assert.strictEqual(await ide.page.evaluate(() => window.CLIENT_SIDE), true);
-    assert.strictEqual(await ide.page.evaluate(() => window.spytialcore.version), '6.3.2');
-    const servedSpyret = await ide.page.evaluate(async () => {
-      const script = document.querySelector('script[src$="/spytial-pyret-capture.js"]');
-      return (await fetch(script.src)).text();
-    });
-    assert.strictEqual(servedSpyret, fs.readFileSync(require.resolve('spyret/global'), 'utf8'));
-    const initialized = await ide.page.evaluate(() => window.__reifyFidelity.init('x = 21'));
-    assert.strictEqual(initialized.ok, true, JSON.stringify(initialized));
-    const evaluated = await ide.page.evaluate(() => window.__reifyFidelity.inspectExpression('x * 2'));
-    assert.strictEqual(evaluated.B, '42', JSON.stringify(evaluated));
-    const exported = await ide.page.evaluate(() => window.__reifyFidelity.exportWorkingCase('[list: 1, 2]'));
-    assert.strictEqual(exported.verdict, 'exported', JSON.stringify(exported));
-    const rendered = await ide.page.evaluate(async datum => {
-      const core = window.spytialcore;
-      const data = new core.JSONDataInstance(datum);
-      const evaluator = new core.Evaluators.SGraphQueryEvaluator();
-      evaluator.initialize({sourceData: data});
-      const layout = new core.LayoutInstance(core.parseLayoutSpec('constraints: []\ndirectives: []'), evaluator, 0, true).generateLayout(data).layout;
-    const graph = document.createElement('webcola-cnd-graph');
-      graph.setAttribute('width', '400');
-      graph.setAttribute('height', '400');
-      document.body.appendChild(graph);
-      try {
-        await graph.renderLayout(layout);
-        return {nodes: layout.nodes.length, rendered: graph.shadowRoot.querySelectorAll('g.node').length};
-      } finally { graph.remove(); }
-    }, exported.datum);
-    assert.ok(rendered.nodes > 0);
-    assert.strictEqual(rendered.nodes, rendered.rendered);
+    const globals = await ide.page.evaluate(() => [typeof window.Spyret, typeof window.spytialcore]);
+    assert.deepStrictEqual(globals, ['undefined', 'undefined']);
+    assert.ok(!requests.some(r => /spytial|spyret-browser/.test(r.url)), 'No visualization assets should be loaded');
+    await ide.page.evaluate(() => CPO.editor.cm.setValue('21 * 2'));
+    await ide.page.click('#runButton');
+    await ide.page.waitForFunction(() => !document.querySelector('#runButton').disabled &&
+      document.querySelector('#output').textContent.includes('42'));
     const forbidden = /\/(getAccessToken|login|logout|oauth2callback|current-version|shared-file|shared-program-contents|downloadImg|create-shared-program)(?:[/?]|$)/;
     assert.deepStrictEqual(requests.filter(r => forbidden.test(r.url) || r.method !== 'GET'), []);
   });
@@ -89,7 +82,7 @@ describe('static client-only IDE', function() {
   });
 
   it('renders standard numeric and collection output after the backend switch', async function() {
-    await ide.page.waitForFunction(() => window.__internalRepl && !document.querySelector('#runButton').disabled);
+    await ide.page.waitForFunction(() => !document.querySelector('#runButton').disabled);
     await ide.page.evaluate(() => CPO.editor.cm.setValue('[list: 1/3, ~1.5, 12345678901234567890, {1; 2}, nothing]'));
     await ide.page.click('#runButton');
     await ide.page.waitForFunction(() => document.querySelector('#output').textContent.includes('12345678901234567890'));
@@ -102,46 +95,42 @@ describe('static client-only IDE', function() {
     assert.ok(!output.includes('error displaying'), output);
   });
 
-  for (const customOutput of [false, true]) {
-    it(`renders a Spytial diagram on standard Pyret ${customOutput ? 'through _output' : 'through SP.diagram'}`, async function() {
-      await ide.page.waitForFunction(() => window.__internalRepl && !document.querySelector('#runButton').disabled);
-      assert.strictEqual(await ide.page.evaluate(() => typeof window.__internalRepl.runtime.ffi.isVSConstrRender), 'undefined',
-        'This test must run against the upstream backend without the fork renderer');
-      await ide.page.evaluate(() => {
-        // Rendering must use Spyret even if Core drops its legacy Pyret adapter.
-        window.spytialcore = Object.assign({}, window.spytialcore, {
-          PyretDataInstance: function () { throw new Error('IDE must use the Spyret package for Pyret adaptation'); }
-        });
-      });
-      const source = 'import spytial as SP\nimport valueskeleton as VS\n' + (customOutput
-        ? 'data Box: box(n) with:\n method _output(self): VS.vs-value(SP.diagram(self, "")) end\nend\nbox(42)'
-        : 'data Box: box(n) end\nSP.diagram(box(42), "")');
-      await ide.page.evaluate(code => CPO.editor.cm.setValue(code), source);
-      await ide.page.click('#runButton');
-      try {
-        await ide.page.waitForFunction(() => {
-          const graph = document.querySelector('#output webcola-cnd-graph');
-          return graph && graph.shadowRoot && graph.shadowRoot.querySelectorAll('g.node').length > 0;
-        }, {timeout: 30000});
-      } catch (error) {
-        throw new Error(error.message + '\n' + await ide.page.$eval('#output', el => el.textContent));
-      }
-      const result = await ide.page.evaluate(() => {
-        const graph = document.querySelector('#output webcola-cnd-graph');
-        const container = graph.parentElement.parentElement;
-        const imported = window.Spyret.importPyretCapture(container.spytialCapture);
-        return { value: imported.values.get('value').dict.n, source: container.querySelector('pre').textContent,
-          typeId: imported.values.get('value').$name,
-          typeLabels: Array.from(graph.shadowRoot.querySelectorAll('.mostSpecificTypeLabel'), el => el.textContent) };
-      });
-      assert.strictEqual(result.value, 42);
-      assert.strictEqual(result.source, 'box(42)');
-      assert.match(result.typeId, /^pyret:constructor:/, 'The portable snapshot retains nominal identity');
-      assert.ok(result.typeLabels.includes('box'), JSON.stringify(result.typeLabels));
-      assert.ok(!result.typeLabels.some(label => label.includes('pyret:constructor:')));
-      assert.deepStrictEqual(errors, []);
+  it('resolves the latest upstream nested url-file contexts', async function() {
+    await ide.page.evaluate(() => CPO.editor.cm.setValue(`
+use context url-file("https://imports.test/pyret-programs/url-imports/app", "../lib/mini-context.arr")
+include url-file("https://imports.test/pyret-programs/url-imports/app", "../lib/nested-context.arr")
+context-marker + nested-context-marker
+`));
+    await ide.page.click('#runButton');
+    await ide.page.waitForFunction(() => !document.querySelector('#runButton').disabled &&
+      document.querySelector('#output').textContent.includes('85'));
+  });
+
+  it('loads an explicitly imported native module through the ordinary gdrive-js loader', async function() {
+    await ide.page.evaluate(async () => {
+      const api = await storageAPI;
+      window.restoreTestDriveLoader = () => { api.getFileById = original; };
+      const original = api.getFileById;
+      api.getFileById = function(id) {
+        if (id !== 'native-test-module') return original.apply(this, arguments);
+        return Q({getName: () => 'native-test.js', getUniqueId: () => id,
+          getContents: () => Q(`({requires: [], nativeRequires: [],
+            provides: {values: {answer: "Number"}},
+            theModule: function(runtime) {return runtime.makeModuleReturn({answer: 2468}, {});}
+          })`)});
+      };
     });
-  }
+    try {
+      await ide.page.evaluate(() => CPO.editor.cm.setValue(
+        'import gdrive-js("native-test.js", "native-test-module") as Library\nLibrary.answer'));
+      await ide.page.click('#runButton');
+      await ide.page.waitForFunction(() => !document.querySelector('#runButton').disabled &&
+        document.querySelector('#output').textContent.includes('2468'));
+    } finally {
+      await ide.page.evaluate(() => { window.restoreTestDriveLoader(); delete window.restoreTestDriveLoader; });
+    }
+  });
+
   it('imports a local file as a separate recoverable draft', async function() {
     const filename = path.resolve(__dirname, '../../build/local-import-test.arr');
     fs.writeFileSync(filename, 'use context starter2024\nlocal-answer = 42\n');
@@ -155,10 +144,24 @@ describe('static client-only IDE', function() {
   it('contains only public deployment configuration', function() {
     const config = publicConfig({GOOGLE_CLIENT_SECRET: 'SECRET_MUST_NOT_SHIP', SESSION_SECRET: 'SESSION_MUST_NOT_SHIP',
       GOOGLE_CLIENT_ID: 'public-client', GOOGLE_API_KEY: 'public-key', STATIC_BASE_PATH: '/spyret'});
-    assert.strictEqual(config.PYRET, '/spyret/js/cpo-main.jarr.js');
+    assert.strictEqual(config.PYRET, '/spyret/js/cpo-main.jarr.gz.js');
+    assert.strictEqual(config.PYRET_GZIPPED, 'true');
     assert.ok(!JSON.stringify(config).includes('MUST_NOT_SHIP'));
     const html = fs.readFileSync(path.resolve(__dirname, '../../build/static/editor/index.html'), 'utf8');
     assert.ok(!html.includes('{{'), 'All HTML configuration is resolved at build time');
+  });
+  it('ships the upstream TypeScript compiler as an opt-in static editor', async function() {
+    const tsIde = await openIde(origin, 1, {compiler: 'ts'});
+    try {
+      assert.strictEqual(await tsIde.page.evaluate(() => window.CPO_COMPILER), 'ts');
+      assert.strictEqual(await tsIde.page.evaluate(() => typeof window.spytialcore), 'undefined');
+      await tsIde.page.evaluate(() => CPO.editor.cm.setValue('data Box: box(n) end\nb = box(42)\nb.n + 1'));
+      await tsIde.page.click('#runButton');
+      await tsIde.page.waitForFunction(() => !document.querySelector('#runButton').disabled &&
+        document.querySelector('#output').textContent.includes('43'));
+    } finally {
+      await tsIde.browser.close();
+    }
   });
   it('saves through the real client adapter and reconnects without overwriting edits (simulated Google)', async function() {
     await ide.page.evaluate(async () => {

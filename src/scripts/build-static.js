@@ -14,7 +14,8 @@ function publicConfig(env = process.env) {
     throw new Error('STATIC_BASE_PATH must be an absolute URL path, such as /spyret.');
   }
   const result = {CLIENT_SIDE: 'true', BASE_URL: base, STATIC_BASE_PATH: base,
-    ASSET_BASE_URL: base, PYRET: base + '/js/cpo-main.jarr.js', PYRET_BACKUP: '',
+    ASSET_BASE_URL: base, PYRET: base + '/js/cpo-main.jarr.gz.js', PYRET_BACKUP: '',
+    PYRET_GZIPPED: 'true', CPO_COMPILER: 'pyret', APP_NAME: 'Spyret IDE', APP_DOMAIN: 'Spyret IDE',
     IMAGE_PROXY_BYPASS: 'true', URL_FILE_MODE: 'all-remote', LOG_URL: '',
     CURRENT_PYRET_RELEASE: '', CURRENT_PYRET_DOCS: 'latest', POSTMESSAGE_ORIGIN: '',
     GIT_REV: 'static', GIT_BRANCH: 'static'};
@@ -34,9 +35,11 @@ function build() {
     if (/SECRET|TOKEN|REDIS|FIREBASE/.test(key)) { delete env[key]; }
   }
   require('./prepare-pyret').prepare();
+  // Removed source files must not survive in an incremental static deployment.
+  fs.rmSync(path.join(root, 'build/web'), {recursive: true, force: true});
   for (const [command, args] of [
     [process.execPath, ['node_modules/webpack/bin/webpack.js']],
-    ['make', ['web', 'build/web/js/cpo-main.jarr']]
+    ['make', ['web', 'build/web/js/cpo-main.jarr.gz.js', 'web-ts']]
   ]) {
     const result = spawnSync(command, args, {cwd: root, env, stdio: 'inherit'});
     if (result.error) { throw result.error; }
@@ -47,7 +50,7 @@ function build() {
   fs.mkdirSync(output, {recursive: true});
   for (const directory of ['js', 'css', 'img']) {
     fs.cpSync(path.join(root, 'build/web', directory), path.join(output, directory), {recursive: true,
-      filter: source => !/cpo-main\.jarr(?:\.|$)/.test(path.basename(source))});
+      filter: source => !/^cpo-main(?:-ts)?\.jarr(?:\.js|\.min)?$/.test(path.basename(source))});
   }
   // Make's timestamps do not track configuration changes between deployments.
   // Render asset URLs again so switching the hosting prefix cannot reuse old CSS.
@@ -57,8 +60,8 @@ function build() {
         mustache.render(fs.readFileSync(path.join(root, 'src/web/css', file), 'utf8'), config));
     }
   }
-  // Serve ordinary JavaScript; static hosts need no special .jarr/gzip handlers.
-  fs.copyFileSync(path.join(root, 'build/web/js/cpo-main.jarr'), path.join(output, 'js/cpo-main.jarr.js'));
+  // Upstream's loader fetches and decompresses gzip bytes for either compiler.
+  // Static hosts need no Content-Encoding configuration for these .gz.js assets.
   const html = mustache.render(fs.readFileSync(path.join(root, 'src/web/editor.html'), 'utf8'), config);
   fs.mkdirSync(path.join(output, 'editor'));
   fs.writeFileSync(path.join(output, 'index.html'), html);
