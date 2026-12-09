@@ -533,8 +533,7 @@
               }
               var ctx = reusableCanvas.getContext("2d");
               ctx.save();
-              ctx.fillStyle = "rgba(255,255,255,1)";
-              ctx.fillRect(0, 0, width, height);
+              ctx.clearRect(0, 0, width, height);
               ctx.restore();
               theImage.render(ctx, 0, 0);
               success([toplevelNode, reusableCanvasNode]);
