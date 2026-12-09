@@ -148,9 +148,13 @@ GitHub repository:
 3. Register `https://sidprasad.github.io` as a Google authorized JavaScript origin (no `/spyret` suffix), and allow the deployed pages in the browser API key's HTTP referrer restrictions.
 4. Run **Deploy static IDE to GitHub Pages** from Actions. The workflow derives the asset and link prefix from Pages configuration.
 
-For `https://sidprasad.github.io/spyret/`, host this project in a repository named `spyret`. The current `sidprasad/spyret-ide` repository would instead use `/spyret-ide/`. Another option is to place a `/spyret` build in the `spyret` directory of the `sidprasad.github.io` user-site repository.
+This repository's default GitHub Pages editor URL is
+`https://sidprasad.github.io/spyret-ide/editor/`. The separate `spyret`
+repository publishes the library.
 
-To preview the intended path locally, run `STATIC_BASE_PATH=/spyret npm run build`, then `npm start` and open `http://localhost:4999/spyret/editor/`. Docker is not needed. See [GitHub's custom Pages workflows](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
+To preview the Pages path locally, run `STATIC_BASE_PATH=/spyret-ide npm run build`,
+then `npm start` and open `http://localhost:4999/spyret-ide/editor/`.
+See [GitHub's custom Pages workflows](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
 
 ## Tests
 
@@ -163,7 +167,7 @@ The client tests serve the built files at their configured path with a plain
 static server and run the actual compiler in Chrome. They cover ordinary output,
 the optional TS compiler, local draft recovery, simulated Google authorization,
 public/private sharing, and the ordinary `gdrive-js` loader with a test module.
-They check that visualization assets load only when requested. Set
+They also check that the editor starts without preloading visualization assets. Set
 `CHROME_BINARY` if Chrome is installed at a nonstandard location.
 See `test/client-side/`.
 
