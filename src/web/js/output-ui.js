@@ -16,12 +16,10 @@
   provides: {},
   nativeRequires: [
     "pyret-base/js/runtime-util",
-    "cpo/spytial-view"
   ],
-  theModule: function(runtime, _, uri, parsePyret, errordisplayLib, srclocLib, astLib, imageLib, loadLib, util, spytialViews) {
+  theModule: function(runtime, _, uri, parsePyret, errordisplayLib, srclocLib, astLib, imageLib, loadLib, util) {
 
     var jsnums = runtime.jsnums;
-
     var image = runtime.getField(imageLib, "internal");
     var srcloc = runtime.getField(srclocLib, "values");
     var isSrcloc = runtime.getField(srcloc, "is-Srcloc");
@@ -1250,9 +1248,7 @@
       }
       var renderers = runtime.ReprMethods["$cpo"];
       renderers["opaque"] = function renderPOpaque(val) {
-        if (spytialViews.isView(val.val)) {
-          return $(spytialViews.render(val.val));
-        } else if (image.isImage(val.val)) {
+        if (image.isImage(val.val)) {
           return renderers.renderImage(val.val);
         } else {
           return renderText(sooper(renderers, "opaque", val));
@@ -1795,7 +1791,6 @@
           var tableAsText = [];
           var table = document.createElement("table");
           table.className = "pyret-table";
-          $(table).append(showText);
           $(table).addClass("has-icon");
           $(table).hover(function() {
             $(showText).show();
@@ -1827,6 +1822,7 @@
           //console.log('headerText =', ariaText);
           tableAsText.push(headersAsText);
           headers.appendChild(header);
+          $(headers).append(showText);
           table.appendChild(headers);
           var body = document.createElement("tbody");
           function drawRows(start, end) {
